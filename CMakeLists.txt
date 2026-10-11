@@ -44,6 +44,12 @@ set(nanovdb ${ANARI_VISIONARAY_ENABLE_NANOVDB})
 add_library(${PROJECT_NAME} SHARED)
 # detect and enable SIMD arch:
 set_target_arch(${PROJECT_NAME})
+if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  # The CPU device does not hold to the strict aliasing rules, and GCC (14.3 at -O3)
+  # optimizes on them: renders contain NaN pixels and instances are shaded wrongly.
+  # MSVC and Clang builds are not affected.
+  target_compile_options(${PROJECT_NAME} PRIVATE -fno-strict-aliasing)
+endif()
 
 anari_generate_queries(
   DEVICE_TARGET ${PROJECT_NAME}

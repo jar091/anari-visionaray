@@ -331,7 +331,13 @@ inline void shade(ScreenSample &ss, const Ray &ray, RayType rayType, unsigned wo
 
     if (rendererState.renderMode == RenderMode::Default) {
       vec3 lightDir = normalize(lightSample.dir);
-      const float NdotL = length(sn) > 1e-4f ? fmaxf(0.f,dot(sn,lightDir)) : 1.f;
+      // A surface without a normal is lit as if it faced the light. Not a
+      // volume: its "normal" is the gradient or a random direction (see
+      // above), and with 1.0 instead volumes without gradient shading came
+      // out 1.7 times too bright against a reference path tracer.
+      const bool lightUnshaded
+          = hitRec.type != HitRec::Volume && !(length(sn) > 1e-4f);
+      const float NdotL = lightUnshaded ? 1.f : fmaxf(0.f,dot(sn,lightDir));
 
       bool prevBSDFSAmpleWasSpecular = bsdfSample.isSpecular;
       float bsdfPDF = 0.f;
