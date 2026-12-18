@@ -4,7 +4,9 @@
 #include "VisionarayDevice.h"
 #include "anari/backend/LibraryImpl.h"
 
-#ifdef WITH_CUDA
+#if defined(WITH_OWL)
+#include "anari_library_visionaray_owl_export.h"
+#elif defined(WITH_CUDA)
 #include "anari_library_visionaray_cuda_export.h"
 #elif defined(WITH_HIP)
 #include "anari_library_visionaray_hip_export.h"
@@ -46,25 +48,52 @@ const char **VisionarayLibrary::getDeviceExtensions(const char * /*deviceType*/)
 
 // Define library entrypoint //////////////////////////////////////////////////
 
-#ifdef WITH_CUDA
-extern "C" VISIONARAY_DEVICE_INTERFACE ANARI_DEFINE_LIBRARY_ENTRYPOINT(
-    visionaray_cuda, handle, scb, scbPtr)
-{
-  return (ANARILibrary) new visionaray::VisionarayLibrary(handle, scb, scbPtr);
-}
-#elif defined(WITH_HIP)
-extern "C" VISIONARAY_DEVICE_INTERFACE ANARI_DEFINE_LIBRARY_ENTRYPOINT(
-    visionaray_hip, handle, scb, scbPtr)
-{
-  return (ANARILibrary) new visionaray::VisionarayLibrary(handle, scb, scbPtr);
-}
-#else
-extern "C" VISIONARAY_DEVICE_INTERFACE ANARI_DEFINE_LIBRARY_ENTRYPOINT(
-    visionaray, handle, scb, scbPtr)
-{
-  return (ANARILibrary) new visionaray::VisionarayLibrary(handle, scb, scbPtr);
-}
+// Extra indirection forces VISRTX_LIBRARY_NAME to expand before the entrypoint
+// macro pastes it into the symbol name (## suppresses expansion of its operands).
+#define VSNRAY_ENTRYPOINT_EXPAND(name, h, s, sp)                               \
+  ANARI_DEFINE_LIBRARY_ENTRYPOINT(name, h, s, sp)
+
+#if defined(WITH_OWL)
+
+#ifndef ANARI_VISIONARAY_OWL_LIBRARY_NAME
+#define ANARI_VISIONARAY_OWL_LIBRARY_NAME visionaray_owl
 #endif
+
+#define VSNRAY_LIBRARY_ENTRYPOINT(h, s, sp)                                    \
+  VSNRAY_ENTRYPOINT_EXPAND(ANARI_VISIONARAY_OWL_LIBRARY_NAME, h, s, sp)
+
+#elif defined(WITH_CUDA)
+
+#ifndef ANARI_VISIONARAY_CUDA_LIBRARY_NAME
+#define ANARI_VISIONARAY_CUDA_LIBRARY_NAME visionaray_cuda
+#endif
+
+#define VSNRAY_LIBRARY_ENTRYPOINT(h, s, sp)                                    \
+  VSNRAY_ENTRYPOINT_EXPAND(ANARI_VISIONARAY_CUDA_LIBRARY_NAME, h, s, sp)
+
+#elif defined(WITH_HIP)
+
+#ifndef ANARI_VISIONARAY_HIP_LIBRARY_NAME
+#define ANARI_VISIONARAY_HIP_LIBRARY_NAME visionaray_hip
+#endif
+
+#define VSNRAY_LIBRARY_ENTRYPOINT(h, s, sp)                                    \
+  VSNRAY_ENTRYPOINT_EXPAND(ANARI_VISIONARAY_HIP_LIBRARY_NAME, h, s, sp)
+
+#else
+#ifndef ANARI_VISIONARAY_LIBRARY_NAME
+#define ANARI_VISIONARAY_LIBRARY_NAME visionaray
+#endif
+
+#define VSNRAY_LIBRARY_ENTRYPOINT(h, s, sp)                                    \
+  VSNRAY_ENTRYPOINT_EXPAND(ANARI_VISIONARAY_LIBRARY_NAME, h, s, sp)
+
+#endif
+
+extern "C" VISIONARAY_DEVICE_INTERFACE VSNRAY_LIBRARY_ENTRYPOINT(handle, scb, scbPtr)
+{
+  return (ANARILibrary) new visionaray::VisionarayLibrary(handle, scb, scbPtr);
+}
 
 extern "C" VISIONARAY_DEVICE_INTERFACE ANARIDevice anariNewVisionarayDevice(
     ANARIStatusCallback defaultCallback, const void *userPtr)

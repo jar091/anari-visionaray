@@ -201,19 +201,19 @@ struct Block
   }
 
   VSNRAY_FUNC
-  int cellSize() const
-  { return 1<<level; }
+  float cellSize() const
+  { return 1.f/(1<<level); }
 
   VSNRAY_FUNC
   int3 numCells() const
-  { return bounds.max-bounds.min+int3(1); }
+  { return bounds.max-bounds.min; }
 
   VSNRAY_FUNC
   aabb worldBounds() const
   {
     return aabb(
-      float3(bounds.min)*float(cellSize()),
-      float3(bounds.max+int3(1))*float(cellSize())
+      float3(bounds.min)*cellSize(),
+      float3(bounds.max)*cellSize()
     );
   }
 
@@ -223,15 +223,6 @@ struct Block
     const float3 cellSize2(cellSize()*0.5f);
     const aabb wb = worldBounds();
     return aabb(wb.min-cellSize2, wb.max+cellSize2);
-  }
-
-  VSNRAY_FUNC
-  aabb cellBounds(const vec3i cellID) const
-  {
-    aabb cb;
-    cb.min = float3(bounds.min+cellID)*float(cellSize());
-    cb.max = float3(bounds.max+cellID+int3(1))*float(cellSize());
-    return cb;
   }
 };
 
@@ -454,9 +445,11 @@ struct SpatialField
     } asUnstructured;
     struct {
 #ifdef WITH_CUDA
-      cuda_bvh<Block>::bvh_ref samplingBVH;
+      cuda_cwbvh<Block>::bvh_ref samplingBVH;
 #elif defined(WITH_HIP)
-      hip_bvh<Block>::bvh_ref samplingBVH;
+      hip_cwbvh<Block>::bvh_ref samplingBVH;
+#elif defined(WITH_AVX2)
+      bvh8<Block>::bvh_ref samplingBVH;
 #else
       bvh4<Block>::bvh_ref samplingBVH;
 #endif
@@ -497,6 +490,10 @@ inline bool sampleField(const SpatialField &sf, vec3 P, float &value, int &primI
     primID = 0;
     return true;
   } else if (sf.type == SpatialField::Unstructured) {
+#ifdef WITH_OWL
+    // (cell BVHs not supported with OWL yet)
+    return false;
+#else
     Ray ray;
     ray.ori = P;
     ray.dir = float3(1.f);
@@ -545,7 +542,12 @@ inline bool sampleField(const SpatialField &sf, vec3 P, float &value, int &primI
     }
 
     return false;
+#endif
   } else if (sf.type == SpatialField::BlockStructured) {
+#ifdef WITH_OWL
+    // (cell BVHs not supported with OWL yet)
+    return false;
+#else
     Ray ray;
     ray.ori = P;
     ray.dir = float3(1.f);
@@ -560,7 +562,9 @@ inline bool sampleField(const SpatialField &sf, vec3 P, float &value, int &primI
 
     default_intersector isect;
 #if defined(WITH_CUDA) || defined(WITH_HIP)
-    auto hr = intersect(ray, sf.asBlockStructured.samplingBVH);
+    auto hr = intersect_ray1_cwbvh<detail::AnyHit>(ray,
+                                                   sf.asBlockStructured.samplingBVH,
+                                                   isect);
 #else
     auto hr = intersect_ray1_bvhN<detail::AnyHit>(ray,
                                                   sf.asBlockStructured.samplingBVH,
@@ -573,6 +577,7 @@ inline bool sampleField(const SpatialField &sf, vec3 P, float &value, int &primI
     value = basisPRD[0]/basisPRD[1];
     primID = hr.prim_id;
     return true;
+#endif
   }
 #ifdef WITH_NANOVDB
   else if (sf.type == SpatialField::NanoVDB) {

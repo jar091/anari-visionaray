@@ -368,6 +368,57 @@ inline float elementMarchVolume(ScreenSample &ss,
 }
 
 //=========================================================
+// Ray marching 3DGS
+//=========================================================
+
+VSNRAY_FUNC
+inline float rayMarchGaussianSplats(ScreenSample &ss,
+                                    const DeviceObjectRegistry &onDevice,
+                                    Ray ray,
+                                    const dco::Volume &vol,
+                                    float3 &color,
+                                    float& alpha)
+{
+  ray.intersectionMask = Ray::GaussianResponse;
+
+  color = float3(0,0,0);
+  float transmittance = 1.f;
+  float t = FLT_MAX;
+
+  for (;;)  {
+    dco::GaussianSplatIntersector isect;
+#if defined(WITH_OWL)
+    dco::intersectSplats(ray,vol.asGaussianSplat.splatAccel,isect);
+#elif defined(WITH_CUDA) || defined(WITH_HIP)
+    auto hr = intersect_ray1_cwbvh<detail::ClosestHit>(ray,vol.asGaussianSplat.splatBVH,isect);
+#else
+    auto hr = intersect_ray1_bvhN<detail::ClosestHit>(ray,vol.asGaussianSplat.splatBVH,isect);
+#endif
+
+    if (isect.count == 0) break;
+
+    for (int i=0; i<isect.count; ++i) {
+      float g_t = isect.hits[i].t;
+      float g_alpha = isect.hits[i].alpha;
+      int g_prim_id = isect.hits[i].prim_id;
+      float3 g_color = ((float3 *)vol.asGaussianSplat.colors.data)[g_prim_id];
+
+      color += transmittance * g_alpha * g_color;
+      transmittance *= 1.f - g_alpha;
+
+      if (t == FLT_MAX) t = g_t;
+    }
+
+    if (transmittance < 0.001f) break;
+    ray.tmin = isect.hits[isect.count-1].t + 1e-4f;
+  }
+
+  alpha = 1.f - transmittance;
+
+  return t;
+}
+
+//=========================================================
 // Ray marching all other field types
 //=========================================================
 

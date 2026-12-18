@@ -11,6 +11,20 @@
 namespace visionaray {
 
 VSNRAY_FUNC
+inline uint64_t cycleCounter()
+{
+#if defined(__CUDA_ARCH__) || defined(VSNRAY_OWL_DEVICE_CODE)
+  return ::clock64();
+#elif defined(__HIP_DEVICE_COMPILE__)
+  return __builtin_readcyclecounter();
+#elif defined(_MSC_VER) || defined(__CUDACC__) || defined(__HIPCC__)
+  return clock();
+#else
+  return clock64();
+#endif
+}
+
+VSNRAY_FUNC
 inline float epsilonFrom(const vec3 &P, const vec3 &dir, float t)
 {
   constexpr float ulpEpsilon = 0x1.fp-18;
@@ -78,6 +92,20 @@ struct RendererState
   float heatMapScale{.1f};
 
 };
+
+#ifdef WITH_OWL
+// Launch parameters of the renderers' OWL raygen programs
+// (optixLaunchParams); the launch size is the frame size
+struct OwlLaunchParams
+{
+  DeviceObjectRegistry onDevice;
+  RendererState rendererState;
+  dco::Frame frame;
+  dco::Camera cam;
+  unsigned worldID;
+  int frameID;
+};
+#endif
 
 inline VSNRAY_FUNC
 vec3 hsv2rgb(vec3 in)
@@ -214,7 +242,7 @@ inline void getNormals(const dco::Geometry &geom,
     if (geom.faceVarying.normal.len
         && geom.faceVarying.normal.typeInfo.dataType == ANARI_FLOAT32_VEC3) {
       uint3 index(3 * primID, 3 * primID + 1, 3 * primID + 2);
-      auto *normals = (const vec3 *)geom.vertex.normal.data;
+      auto *normals = (const vec3 *)geom.faceVarying.normal.data;
       vec3 n1 = normals[index.x];
       vec3 n2 = normals[index.y];
       vec3 n3 = normals[index.z];
@@ -335,11 +363,16 @@ inline vec4 getTangent(
 }
 
 VSNRAY_FUNC
-inline vec4 getAttribute(const dco::Geometry &geom,
-                         const dco::Instance &inst,
-                         dco::Attribute attrib,
-                         unsigned primID,
-                         const vec2 uv)
+#ifdef __CUDACC__
+static __noinline__
+#else
+inline
+#endif
+vec4 getAttribute(const dco::Geometry &geom,
+                  const dco::Instance &inst,
+                  dco::Attribute attrib,
+                  unsigned primID,
+                  const vec2 uv)
 {
   vec4f color{0.f, 0.f, 0.f, 1.f};
 
@@ -514,12 +547,21 @@ inline dco::AttributeRec getAttributes(const dco::Geometry &geom,
   return res;
 }
 
+// Out of line, getSample() keeps the CUDA kernels much smaller. Not so with
+// OWL: OWL fixes the OptiX continuation stack at 2 KB, which the raycaster's
+// raygen program about fills already. Calling getSample() out of line
+// overflows that stack, and the raycaster silently reads garbage
 VSNRAY_FUNC
-inline vec4 getSample(const dco::Sampler &samp,
-                      const DeviceObjectRegistry &onDevice,
-                      const dco::AttributeRec &attribs,
-                      float3 objPos,
-                      unsigned primID)
+#if defined(__CUDACC__) && !defined(VSNRAY_OWL_DEVICE_CODE)
+static __noinline__
+#else
+inline
+#endif
+vec4 getSample(const dco::Sampler &samp,
+               const DeviceObjectRegistry &onDevice,
+               const dco::AttributeRec &attribs,
+               float3 objPos,
+               unsigned primID)
 {
   if (samp.type == dco::Sampler::Primitive) {
     const TypeInfo &info = samp.asPrimitive.typeInfo;
@@ -1599,6 +1641,7 @@ inline BSDFSample sampleMaterial(const dco::Material &mat,
                                  Random &rnd)
 {
   BSDFSample result;
+  result.isSpecular = false;
   if (mat.type == dco::Material::Matte) {
     auto w = faceforward(Ns, viewDir, Ng);
     auto v = fabsf(w.x) > fabsf(w.y) ? normalize(vec3(-w.z,0.f,w.x))
@@ -1642,9 +1685,17 @@ inline BSDFSample sampleMaterial(const dco::Material &mat,
 using LightSample = dco::LightSample;
 
 VSNRAY_FUNC
-inline LightSample sampleLight(const DeviceObjectRegistry &onDevice,
-                               const dco::LightRef &lightRef,
-                               vec3f hitPos, Random &rnd)
+#ifdef __HIP_DEVICE_COMPILE__
+// Out of line, this is a leaf function large enough to need long branches,
+// and the AMDGPU backend may expand those through s[30:31], the return
+// address, without saving it, so the function never returns.
+VSNRAY_FORCE_INLINE
+#else
+inline
+#endif
+LightSample sampleLight(const DeviceObjectRegistry &onDevice,
+                        const dco::LightRef &lightRef,
+                        vec3f hitPos, Random &rnd)
 {
   dco::Light light = onDevice.lights[lightRef.lightID];
 
@@ -1775,7 +1826,6 @@ struct HitRecLight
 {
   bool hit{false};
   float t{FLT_MAX};
-  bool lightVisible{false};
   unsigned lightID{UINT_MAX};
 };
 
@@ -1846,6 +1896,7 @@ inline HitRecLight intersectLights(const Ray &ray, unsigned worldID,
 {
   HitRecLight hr;
   dco::World world = onDevice.worlds[worldID];
+  bool lightVisible = false;
   for (unsigned lightID=0; lightID<world.numLights; ++lightID) {
     const dco::Light &light = getLight(world.allLights, lightID, onDevice);
     if (bounceID == 0 && !light.visible) continue;
@@ -1853,14 +1904,13 @@ inline HitRecLight intersectLights(const Ray &ray, unsigned worldID,
       HitRecLight hrl = {};
       hrl.hit = true;
       hrl.t = FLT_MAX;
-      hrl.lightVisible = light.visible;
+      lightVisible = light.visible;
       if (hrl.hit && hrl.t < hr.t
           || !hr.hit
           // if we have more than one HDRI, we have to pick an arbitrary
           // one but prefer visible over invisible lights:
-          || (hrl.t == hr.t &&  (light.visible && !hr.lightVisible))) {
+          || (hrl.t == hr.t &&  (light.visible && !lightVisible))) {
         hr.hit = true;
-        hr.lightVisible = light.visible;
         hr.t = FLT_MAX;
         hr.lightID = lightID;
       }
@@ -1872,7 +1922,7 @@ inline HitRecLight intersectLights(const Ray &ray, unsigned worldID,
       if (hrl.hit && hrl.t < hr.t) {
         hr.hit = true;
         hr.t = hrl.t;
-        hr.lightVisible = light.visible;
+        lightVisible = light.visible;
         hr.lightID = lightID;
       }
     } else if (light.type == dco::Light::Point) {
@@ -1882,7 +1932,7 @@ inline HitRecLight intersectLights(const Ray &ray, unsigned worldID,
       if (hrl.hit && hrl.t < hr.t) {
         hr.hit = true;
         hr.t = hrl.t;
-        hr.lightVisible = light.visible;
+        lightVisible = light.visible;
         hr.lightID = lightID;
       }
     }
@@ -1896,8 +1946,7 @@ inline HitRecLight intersectLights(const Ray &ray, unsigned worldID,
 
 struct HitRec
 {
-  enum Type { Surface, Volume, Light, } type;
-  bool hit;
+  enum Type { Surface, Volume, Light, None, } type;
   float t;
   float3 localHitPos;
   unsigned primID;
@@ -1908,13 +1957,14 @@ struct HitRec
       float u, v;
     } asSurface;
     struct {
-      float Tr;
       float3 albedo;
     } asVolume;
     struct {
-      bool visible;
     } asLight;
   };
+
+  VSNRAY_FUNC inline bool hit() const
+  { return type != None; }
 };
 
 VSNRAY_FUNC
@@ -1927,7 +1977,6 @@ inline HitRec intersectAll(
   auto volume  = sampleFreeFlightDistanceAllVolumes(ray, worldID, onDevice, rng/*, shadow*/);
 
   HitRec hr;
-  hr.hit = surface.hit || volume.hit || light.hit;
   // light-hit takes precedence over surface and volume (<=)
   if (light.hit && (!surface.hit || light.t <= surface.t)
               && (!volume.hit || light.t <= volume.t)) {
@@ -1937,7 +1986,6 @@ inline HitRec intersectAll(
     hr.primID           = 0u; // (TODO)
     hr.objID            = light.lightID;
     hr.instID           = UINT_MAX; // (TODO)
-    hr.asLight.visible  = light.lightVisible;
   } else if (volume.hit && (!surface.hit || volume.t < surface.t)
               && (!light.hit || volume.t < light.t)) {
     hr.type             = HitRec::Volume;
@@ -1946,7 +1994,6 @@ inline HitRec intersectAll(
     hr.primID           = volume.primID;
     hr.objID            = volume.localID;
     hr.instID           = volume.instID;
-    hr.asVolume.Tr      = volume.Tr;
     hr.asVolume.albedo  = volume.albedo;
   } else if (surface.hit) {
     hr.type             = HitRec::Surface;
@@ -1957,6 +2004,8 @@ inline HitRec intersectAll(
     hr.instID           = surface.inst_id;
     hr.asSurface.u      = surface.u;
     hr.asSurface.v      = surface.v;
+  } else {
+    hr.type             = HitRec::None;
   }
 
   return hr;

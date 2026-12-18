@@ -124,8 +124,10 @@ void BezierCurve::finalize()
                BVH_FLAG_NO_STREAM_SYNCHRONIZE); // no spatial splits for bez. curves yet!
 
   vBLS.type = dco::BLS::BezierCurve;
-#if defined(WITH_CUDA) || defined(WITH_HIP)
-  vBLS.asBezierCurve = m_BVH.deviceBVH2();
+#if defined(WITH_OWL)
+  vBLS.asOwl = m_BVH.deviceOwlAccel();
+#elif defined(WITH_CUDA) || defined(WITH_HIP)
+  vBLS.asBezierCurve = m_BVH.deviceCWBVH();
 #else
   vBLS.asBezierCurve = m_BVH.deviceBVH4();
 #endif

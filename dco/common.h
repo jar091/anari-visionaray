@@ -15,6 +15,8 @@ namespace visionaray {
 // visionaray only defines these when compiling with nvcc:
 template <typename P>
 using cuda_bvh          = bvh_t<cuda::device_vector<P>, cuda::device_vector<bvh_node>>;
+template <typename P>
+using cuda_cwbvh        = cwbvh_t<cuda::device_vector<P>, cuda::device_vector<cwbvh_node>>;
 } // namespace visionaray
 #endif
 
@@ -24,6 +26,15 @@ namespace visionaray {
 // visionaray only defines these when compiling with hipcc:
 template <typename P>
 using hip_bvh           = bvh_t<hip::device_vector<P>, hip::device_vector<bvh_node>>;
+} // namespace visionaray
+#endif
+
+#if defined(WITH_HIP)
+#include <visionaray/hip/device_vector.h>
+namespace visionaray {
+// visionaray has no HIP counterpart of cuda_cwbvh:
+template <typename P>
+using hip_cwbvh         = cwbvh_t<hip::device_vector<P>, hip::device_vector<cwbvh_node>>;
 } // namespace visionaray
 #endif
 
@@ -46,6 +57,8 @@ struct Ray : basic_ray<float>
     ISOSurface = 0x80,
     Volume = 0x100,
     VolumeBounds = 0x200,
+    GaussianFull = 0x400,
+    GaussianResponse = 0x800,
   };
   unsigned intersectionMask = (unsigned)All;
   float time{0.f};

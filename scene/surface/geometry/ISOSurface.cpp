@@ -77,8 +77,10 @@ void ISOSurface::finalize()
                BVH_FLAG_NO_STREAM_SYNCHRONIZE); // no spatial splits for ISOs 
 
   vBLS.type = dco::BLS::ISOSurface;
-#if defined(WITH_CUDA) || defined(WITH_HIP)
-  vBLS.asISOSurface = m_BVH.deviceBVH2();
+#if defined(WITH_OWL)
+  vBLS.asOwl = m_BVH.deviceOwlAccel();
+#elif defined(WITH_CUDA) || defined(WITH_HIP)
+  vBLS.asISOSurface = m_BVH.deviceCWBVH();
 #else
   vBLS.asISOSurface = m_BVH.deviceBVH4();
 #endif

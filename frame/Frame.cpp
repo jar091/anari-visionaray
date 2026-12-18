@@ -297,11 +297,6 @@ void Frame::renderFrame()
     VisionarayScene &scene = m_world->visionarayScene();
     scene.copyToDevice();
 
-    if (cam.type == dco::Camera::Pinhole)
-      cam.asPinholeCam.begin_frame();
-    else if (cam.type == dco::Camera::Matrix)
-      cam.asMatrixCam.begin_frame();
-
     if (m_nextFrameReset) {
       rend.rendererState.accumID = 0;
       m_nextFrameReset = false;
@@ -320,11 +315,6 @@ void Frame::renderFrame()
       auto worldID = scene.m_worldID;
 
       rend.renderFrame(frame, cam, size, state, worldID, frameID);
-
-      if (cam.type == dco::Camera::Pinhole)
-        cam.asPinholeCam.end_frame();
-      else if (cam.type == dco::Camera::Matrix)
-        cam.asMatrixCam.end_frame();
 
       rend.rendererState.prevMV = rend.rendererState.currMV;
       rend.rendererState.prevPR = rend.rendererState.currPR;
@@ -368,6 +358,17 @@ void Frame::renderFrame()
                                         * taa.currAlbedoBuffer.size(),
                                      cudaMemcpyDefault, state->syncContext->copyStream));
       CUDA_SAFE_CALL(cudaStreamSynchronize(state->syncContext->copyStream));
+#elif defined(WITH_HIP)
+      HIP_SAFE_CALL(hipMemcpyAsync(taa.prevBuffer.devicePtr(),
+                                   taa.currBuffer.devicePtr(),
+                                   sizeof(taa.currBuffer[0]) * taa.currBuffer.size(),
+                                   hipMemcpyDefault, state->syncContext->copyStream));
+      HIP_SAFE_CALL(hipMemcpyAsync(taa.prevAlbedoBuffer.devicePtr(),
+                                   taa.currAlbedoBuffer.devicePtr(),
+                                   sizeof(taa.currAlbedoBuffer[0])
+                                      * taa.currAlbedoBuffer.size(),
+                                   hipMemcpyDefault, state->syncContext->copyStream));
+      HIP_SAFE_CALL(hipStreamSynchronize(state->syncContext->copyStream));
 #else
       memcpy(taa.prevBuffer.devicePtr(), taa.currBuffer.devicePtr(),
           sizeof(taa.currBuffer[0]) * taa.currBuffer.size());

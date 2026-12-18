@@ -7,6 +7,7 @@
 #include "dco/common.h"
 #include "dco/Surface.h"
 #include "dco/Volume.h"
+#include "dco/OwlAccel.h"
 
 namespace visionaray::dco {
 
@@ -30,27 +31,30 @@ struct BLS
   unsigned blsID{UINT_MAX};
   // ID local to the group the BLS is in
   unsigned localID;
-#ifdef WITH_CUDA
+#ifdef WITH_OWL
+  // the geometry's data, for the OWLGeom of the BLS (see dco/OwlAccel.h)
+  OwlGeomRef asOwl;
+#elif defined(WITH_CUDA)
   union {
-    cuda_bvh<basic_triangle<3,float>>::bvh_ref asTriangle;
-    cuda_bvh<basic_triangle<3,float>>::bvh_ref asQuad;
-    cuda_bvh<basic_sphere<float>>::bvh_ref asSphere;
-    cuda_bvh<dco::Cone>::bvh_ref asCone;
-    cuda_bvh<basic_cylinder<float>>::bvh_ref asCylinder;
-    cuda_bvh<dco::BezierCurve>::bvh_ref asBezierCurve;
-    cuda_bvh<dco::ISOSurface>::bvh_ref asISOSurface;
-    cuda_bvh<dco::Volume>::bvh_ref asVolume;
+    cuda_cwbvh<basic_triangle<3,float>>::bvh_ref asTriangle;
+    cuda_cwbvh<basic_triangle<3,float>>::bvh_ref asQuad;
+    cuda_cwbvh<basic_sphere<float>>::bvh_ref asSphere;
+    cuda_cwbvh<dco::Cone>::bvh_ref asCone;
+    cuda_cwbvh<basic_cylinder<float>>::bvh_ref asCylinder;
+    cuda_cwbvh<dco::BezierCurve>::bvh_ref asBezierCurve;
+    cuda_cwbvh<dco::ISOSurface>::bvh_ref asISOSurface;
+    cuda_cwbvh<dco::Volume>::bvh_ref asVolume;
   };
 #elif defined(WITH_HIP)
   union {
-    hip_bvh<basic_triangle<3,float>>::bvh_ref asTriangle;
-    hip_bvh<basic_triangle<3,float>>::bvh_ref asQuad;
-    hip_bvh<basic_sphere<float>>::bvh_ref asSphere;
-    hip_bvh<dco::Cone>::bvh_ref asCone;
-    hip_bvh<basic_cylinder<float>>::bvh_ref asCylinder;
-    hip_bvh<dco::BezierCurve>::bvh_ref asBezierCurve;
-    hip_bvh<dco::ISOSurface>::bvh_ref asISOSurface;
-    hip_bvh<dco::Volume>::bvh_ref asVolume;
+    hip_cwbvh<basic_triangle<3,float>>::bvh_ref asTriangle;
+    hip_cwbvh<basic_triangle<3,float>>::bvh_ref asQuad;
+    hip_cwbvh<basic_sphere<float>>::bvh_ref asSphere;
+    hip_cwbvh<dco::Cone>::bvh_ref asCone;
+    hip_cwbvh<basic_cylinder<float>>::bvh_ref asCylinder;
+    hip_cwbvh<dco::BezierCurve>::bvh_ref asBezierCurve;
+    hip_cwbvh<dco::ISOSurface>::bvh_ref asISOSurface;
+    hip_cwbvh<dco::Volume>::bvh_ref asVolume;
   };
 #elif defined(WITH_AVX2)
   union {
@@ -81,34 +85,35 @@ struct BLS
 VSNRAY_FUNC
 inline aabb get_bounds(const BLS &bls)
 {
-#ifdef WITH_HIP
-  // with HIP we currenlty assume that TLSs are built on the host:
-  bvh_node hip_root;
+#if defined(WITH_OWL)
+  if (bls.asOwl.numPrims)
+    return bls.asOwl.bounds;
+#elif defined(WITH_HIP) && !defined(__HIP_DEVICE_COMPILE__)
+  // with HIP we currently assume that TLSs are built on the host, so the
+  // device-resident root node is staged back via hipMemcpy on the host pass;
+  // the device pass falls through to the direct node access below.
+  const void *root = nullptr;
   if (bls.type == BLS::Triangle && bls.asTriangle.num_nodes())
-    HIP_SAFE_CALL(hipMemcpy(
-        &hip_root, bls.asTriangle.nodes(), sizeof(hip_root), hipMemcpyDefault));
+    root = bls.asTriangle.nodes();
   if (bls.type == BLS::Quad && bls.asQuad.num_nodes())
-    HIP_SAFE_CALL(hipMemcpy(
-        &hip_root, bls.asQuad.nodes(), sizeof(hip_root), hipMemcpyDefault));
+    root = bls.asQuad.nodes();
   else if (bls.type == BLS::Sphere && bls.asSphere.num_nodes())
-    HIP_SAFE_CALL(hipMemcpy(
-        &hip_root, bls.asSphere.nodes(), sizeof(hip_root), hipMemcpyDefault));
+    root = bls.asSphere.nodes();
   else if (bls.type == BLS::Cone && bls.asCone.num_nodes())
-    HIP_SAFE_CALL(hipMemcpy(
-        &hip_root, bls.asCone.nodes(), sizeof(hip_root), hipMemcpyDefault));
+    root = bls.asCone.nodes();
   else if (bls.type == BLS::Cylinder && bls.asCylinder.num_nodes())
-    HIP_SAFE_CALL(hipMemcpy(
-        &hip_root, bls.asCylinder.nodes(), sizeof(hip_root), hipMemcpyDefault));
+    root = bls.asCylinder.nodes();
   else if (bls.type == BLS::BezierCurve && bls.asBezierCurve.num_nodes())
-    HIP_SAFE_CALL(hipMemcpy(
-        &hip_root, bls.asBezierCurve.nodes(), sizeof(hip_root), hipMemcpyDefault));
+    root = bls.asBezierCurve.nodes();
   else if (bls.type == BLS::ISOSurface && bls.asISOSurface.num_nodes())
-    HIP_SAFE_CALL(hipMemcpy(
-        &hip_root, bls.asISOSurface.nodes(), sizeof(hip_root), hipMemcpyDefault));
+    root = bls.asISOSurface.nodes();
   else if (bls.type == BLS::Volume && bls.asVolume.num_nodes())
-    HIP_SAFE_CALL(hipMemcpy(
-        &hip_root, bls.asVolume.nodes(), sizeof(hip_root), hipMemcpyDefault));
-  return hip_root.get_bounds();
+    root = bls.asVolume.nodes();
+  if (root) {
+    cwbvh_node hip_root;
+    HIP_SAFE_CALL(hipMemcpy(&hip_root, root, sizeof(hip_root), hipMemcpyDefault));
+    return hip_root.get_bounds();
+  }
 #else
   if (bls.type == BLS::Triangle && bls.asTriangle.num_nodes())
     return bls.asTriangle.node(0).get_bounds();
@@ -138,30 +143,33 @@ inline void split_primitive(aabb &L, aabb &R, float plane, int axis, const BLS &
   assert(0);
 }
 
+#ifndef WITH_OWL
+// (with OWL, BLSs are OWLGeoms, traversed by OptiX)
 template <detail::traversal_type TT>
 VSNRAY_FUNC
 inline hit_record<Ray, primitive<unsigned>> intersectBLS(const Ray &ray, const BLS &bls)
 {
   hit_record<Ray, primitive<unsigned>> hr;
 #if defined(WITH_CUDA) || defined(WITH_HIP)
+  default_intersector isect;
   if (bls.type == BLS::Triangle && (ray.intersectionMask & Ray::Triangle))
-    hr = intersect(ray,bls.asTriangle);
+    hr = intersect_ray1_cwbvh<TT>(ray,bls.asTriangle,isect);
   else if (bls.type == BLS::Quad && (ray.intersectionMask & Ray::Quad))
-    hr = intersect(ray,bls.asQuad);
+    hr = intersect_ray1_cwbvh<TT>(ray,bls.asQuad,isect);
   else if (bls.type == BLS::Sphere && (ray.intersectionMask & Ray::Sphere))
-    hr = intersect(ray,bls.asSphere);
+    hr = intersect_ray1_cwbvh<TT>(ray,bls.asSphere,isect);
   else if (bls.type == BLS::Cone && (ray.intersectionMask & Ray::Cone))
-    hr = intersect(ray,bls.asCone);
+    hr = intersect_ray1_cwbvh<TT>(ray,bls.asCone,isect);
   else if (bls.type == BLS::Cylinder && (ray.intersectionMask & Ray::Cylinder))
-    hr = intersect(ray,bls.asCylinder);
+    hr = intersect_ray1_cwbvh<TT>(ray,bls.asCylinder,isect);
   else if (bls.type == BLS::BezierCurve && (ray.intersectionMask & Ray::BezierCurve))
-    hr = intersect(ray,bls.asBezierCurve);
+    hr = intersect_ray1_cwbvh<TT>(ray,bls.asBezierCurve,isect);
   else if (bls.type == BLS::ISOSurface && (ray.intersectionMask & Ray::ISOSurface))
-    hr = intersect(ray,bls.asISOSurface);
+    hr = intersect_ray1_cwbvh<TT>(ray,bls.asISOSurface,isect);
   else if (bls.type == BLS::Volume && (ray.intersectionMask & Ray::Volume))
-    hr = intersect(ray,bls.asVolume);
+    hr = intersect_ray1_cwbvh<TT>(ray,bls.asVolume,isect);
   else if (bls.type == BLS::Volume && (ray.intersectionMask & Ray::VolumeBounds))
-    hr = intersect(ray,bls.asVolume);
+    hr = intersect_ray1_cwbvh<TT>(ray,bls.asVolume,isect);
 #else
   default_intersector isect;
   if (bls.type == BLS::Triangle && (ray.intersectionMask & Ray::Triangle))
@@ -203,5 +211,6 @@ inline hit_record<Ray, primitive<unsigned>> intersect(
 {
   return intersectBLS<detail::AnyHit>(*(Ray *)&ray, bls);
 }
+#endif
 
 } // namespace visionaray::dco

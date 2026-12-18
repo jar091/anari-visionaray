@@ -217,8 +217,10 @@ void Quad::finalize()
                BVH_FLAG_ENABLE_SPATIAL_SPLITS | BVH_FLAG_NO_STREAM_SYNCHRONIZE);
 
   vBLS.type = dco::BLS::Quad;
-#if defined(WITH_CUDA) || defined(WITH_HIP)
-  vBLS.asQuad = m_BVH.deviceBVH2();
+#if defined(WITH_OWL)
+  vBLS.asOwl = m_BVH.deviceOwlAccel();
+#elif defined(WITH_CUDA) || defined(WITH_HIP)
+  vBLS.asQuad = m_BVH.deviceCWBVH();
 #elif defined(WITH_AVX2)
   vBLS.asQuad = m_BVH.deviceBVH8();
 #else
